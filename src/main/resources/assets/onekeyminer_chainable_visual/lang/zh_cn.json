@@ -1,0 +1,25 @@
+{
+  "_comment": "OneKeyMiner Chainable Visual - 中文简体翻译",
+  
+  "key.category.onekeyminer_chainable_visual": "一键连锁可视化",
+  "key.onekeyminer_chainable_visual.show_interaction": "显示交互高亮",
+  "key.onekeyminer_chainable_visual.open_config": "打开配置界面",
+  
+  "text.autoconfig.onekeyminer_chainable_visual.title": "一键连锁可视化",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showMining": "显示挖掘连锁",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showInteraction": "显示交互连锁",
+  "text.autoconfig.onekeyminer_chainable_visual.option.shearingEnable": "启用羊高亮",
+  "text.autoconfig.onekeyminer_chainable_visual.option.shearingRange": "羊高亮范围",
+  "text.autoconfig.onekeyminer_chainable_visual.option.outlineMode": "轮廓模式",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showThroughWalls": "穿墙显示",
+  "text.autoconfig.onekeyminer_chainable_visual.option.lineAlpha": "线条透明度",
+  "text.autoconfig.onekeyminer_chainable_visual.option.hatchSpacing": "填充间距",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorMining": "挖掘颜色",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorInteract": "交互颜色",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorShearing": "羊高亮颜色",
+  "text.autoconfig.onekeyminer_chainable_visual.option.useCustomRenderTypes": "自定义渲染类型",
+  
+  "text.autoconfig.onekeyminer_chainable_visual.category.display": "显示设置",
+  "text.autoconfig.onekeyminer_chainable_visual.category.colors": "颜色设置",
+  "text.autoconfig.onekeyminer_chainable_visual.category.advanced": "高级设置"
+}

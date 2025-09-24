@@ -1,0 +1,25 @@
+{
+  "_comment": "OneKeyMiner Chainable Visual - English Translations",
+  
+  "key.category.onekeyminer_chainable_visual": "OneKeyMiner Visual",
+  "key.onekeyminer_chainable_visual.show_interaction": "Show Interaction Highlights",
+  "key.onekeyminer_chainable_visual.open_config": "Open Config Screen",
+  
+  "text.autoconfig.onekeyminer_chainable_visual.title": "OneKeyMiner Chainable Visual",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showMining": "Show Mining Chains",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showInteraction": "Show Interaction Chains",
+  "text.autoconfig.onekeyminer_chainable_visual.option.shearingEnable": "Enable Sheep Highlighting",
+  "text.autoconfig.onekeyminer_chainable_visual.option.shearingRange": "Sheep Range",
+  "text.autoconfig.onekeyminer_chainable_visual.option.outlineMode": "Outline Mode",
+  "text.autoconfig.onekeyminer_chainable_visual.option.showThroughWalls": "Show Through Walls",
+  "text.autoconfig.onekeyminer_chainable_visual.option.lineAlpha": "Line Transparency",
+  "text.autoconfig.onekeyminer_chainable_visual.option.hatchSpacing": "Hatch Spacing",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorMining": "Mining Color",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorInteract": "Interaction Color",
+  "text.autoconfig.onekeyminer_chainable_visual.option.colorShearing": "Sheep Color",
+  "text.autoconfig.onekeyminer_chainable_visual.option.useCustomRenderTypes": "Custom Render Types",
+  
+  "text.autoconfig.onekeyminer_chainable_visual.category.display": "Display Settings",
+  "text.autoconfig.onekeyminer_chainable_visual.category.colors": "Color Settings",
+  "text.autoconfig.onekeyminer_chainable_visual.category.advanced": "Advanced Settings"
+}
