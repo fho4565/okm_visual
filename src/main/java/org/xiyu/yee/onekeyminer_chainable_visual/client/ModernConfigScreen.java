@@ -3,19 +3,24 @@ package org.xiyu.yee.onekeyminer_chainable_visual.client;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.client.gui.widget.ExtendedButton;
 import net.neoforged.neoforge.client.gui.widget.ExtendedSlider;
+import org.apache.commons.lang3.math.NumberUtils;
+import org.apache.commons.lang3.tuple.Pair;
 import org.xiyu.yee.onekeyminer_chainable_visual.Config;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class ModernConfigScreen extends Screen {
     private final Screen parent;
     private final List<Object> configWidgets = new ArrayList<>();
+    Pair<StringWidget, EditBox> pair;
     
     // 临时配置值
     private boolean tempShowMining;
@@ -133,30 +138,32 @@ public class ModernConfigScreen extends Screen {
     
     private void setupDisplayCategory(int centerX, int startY, int itemHeight) {
         int y = startY;
-        
+        int width = 150;
+        int left = centerX - width;
         // 显示挖掘高亮
-        addCheckbox(centerX - 150, y, 300, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showMining"),
+        addCheckbox(left, y, width, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showMining"),
             tempShowMining, val -> tempShowMining = val);
-        y += itemHeight;
         
         // 显示交互高亮
-        addCheckbox(centerX - 150, y, 300, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showInteraction"),
+        addCheckbox(centerX, y, width, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showInteraction"),
             tempShowInteraction, val -> tempShowInteraction = val);
         y += itemHeight;
         
         // 剪羊毛高亮
-        addCheckbox(centerX - 150, y, 300, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.shearingEnable"),
+        addCheckbox(left, y, width, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.shearingEnable"),
             tempShearingEnable, val -> tempShearingEnable = val);
-        y += itemHeight;
         
         // 轮廓模式
-        addCheckbox(centerX - 150, y, 300, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.outlineMode"),
+        addCheckbox(centerX, y, width, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.outlineMode"),
             tempOutlineMode, val -> tempOutlineMode = val);
         y += itemHeight;
         
         // 穿墙显示
-        addCheckbox(centerX - 150, y, 300, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showThroughWalls"),
+        addCheckbox(centerX - 150, y, width, Component.translatable("text.autoconfig.onekeyminer_chainable_visual.option.showThroughWalls"),
             tempShowThroughWalls, val -> tempShowThroughWalls = val);
+
+
+        pair = addEditBox(centerX, y, width, Component.literal(" a："), "101", NumberUtils::isCreatable);
         y += itemHeight + 5;
         
         // 透明度滑条
@@ -208,9 +215,21 @@ public class ModernConfigScreen extends Screen {
         configWidgets.add(button);
         addRenderableWidget(button);
     }
+
+    private Pair<StringWidget,EditBox> addEditBox(int x, int y, int width, Component text, String initText, Predicate<String> validator) {
+        StringWidget label = new StringWidget(x, y, font.width(text.getVisualOrderText()), 20, text, font);
+        EditBox editBox = new EditBox(minecraft.font,x+font.width(text.getVisualOrderText()),y,Math.max(width/2,width-label.getWidth()),20,Component.literal(initText));
+        editBox.setValue(initText);
+        editBox.setFilter(validator);
+        configWidgets.add(editBox);
+        addRenderableWidget(editBox);
+        configWidgets.add(label);
+        addRenderableWidget(label);
+        return Pair.of(label,editBox);
+    }
     
     private void addSlider(int x, int y, int width, Component text, double initialValue, double min, double max, Consumer<Double> onChange) {
-        ExtendedSlider slider = new ExtendedSlider(x, y, width, 20, text, Component.empty(), min, max, initialValue, false) {
+        ExtendedSlider slider = new ExtendedSlider(x, y, width, 20, text, Component.empty(), min, max, initialValue,0.01,2, true) {
             @Override
             protected void applyValue() {
                 super.applyValue();
@@ -224,14 +243,14 @@ public class ModernConfigScreen extends Screen {
     private void addColorPicker(int x, int y, Component label, float[] color) {
         // 颜色预览方块
         Button colorPreview = new ExtendedButton(x, y + 20, 40, 20, Component.empty(), btn -> {}) {
+
             @Override
-            public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+            public void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
                 int bgColor = 0xFF000000 | 
                     ((int)(color[0] * 255) << 16) | 
                     ((int)(color[1] * 255) << 8) | 
                     (int)(color[2] * 255);
                 graphics.fill(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height, bgColor);
-                // 使用stroke绘制边框
                 graphics.hLine(this.getX(), this.getX() + this.width - 1, this.getY(), 0xFFFFFFFF);
                 graphics.hLine(this.getX(), this.getX() + this.width - 1, this.getY() + this.height - 1, 0xFFFFFFFF);
                 graphics.vLine(this.getX(), this.getY(), this.getY() + this.height - 1, 0xFFFFFFFF);
@@ -268,6 +287,7 @@ public class ModernConfigScreen extends Screen {
         Config.useCustomRenderTypes = tempUseCustomRenderTypes;
         Config.lineAlpha = tempLineAlpha;
         Config.hatchSpacing = tempHatchSpacing;
+        ClientRenderHandler.REQUEST_THROTTLE_MS = Long.parseLong(pair.getRight().getValue());
         
         System.arraycopy(tempColorMining, 0, Config.colorMining, 0, 4);
         System.arraycopy(tempColorInteract, 0, Config.colorInteract, 0, 4);
@@ -283,7 +303,7 @@ public class ModernConfigScreen extends Screen {
     
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(graphics, mouseX, mouseY, partialTick);
+        //this.renderBackground(graphics, mouseX, mouseY, partialTick);
         
         // 标题
         graphics.drawCenteredString(font, title, this.width / 2, 8, 0xFFFFFF);

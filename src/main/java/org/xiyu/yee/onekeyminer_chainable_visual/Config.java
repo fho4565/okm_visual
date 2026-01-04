@@ -11,7 +11,7 @@ import java.util.List;
  * OneKeyMiner Chainable Visual Configuration
  * 支持NeoForge原生配置GUI和颜色调色盘
  */
-@EventBusSubscriber(modid = Onekeyminer_chainable_visual.MODID, bus = EventBusSubscriber.Bus.MOD)
+@EventBusSubscriber(modid = OnekeyminerChainableVisual.MODID)
 public class Config {
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 

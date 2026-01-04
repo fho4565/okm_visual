@@ -3,415 +3,219 @@ package org.xiyu.yee.onekeyminer_chainable_visual.client;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.DepthTestFunction;
-import com.mojang.blaze3d.shaders.UniformType;
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.*;
-import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.RenderSetup;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.animal.sheep.Sheep;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.EntityHitResult;
-import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.*;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.api.distmarker.Dist;
-import net.neoforged.api.distmarker.OnlyIn;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import org.joml.Matrix4f;
-
-import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.List;
-import java.util.OptionalDouble;
-import java.util.UUID;
-import java.util.HashSet;
-import java.util.Set;
-import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.RenderStateShard;
-import static net.minecraft.client.renderer.RenderStateShard.*;
-
-import org.xiyu.yee.onekeyminer.Onekeyminer;
 import org.xiyu.yee.onekeyminer.api.ChainPositionStore;
+import org.xiyu.yee.onekeyminer.config.CommonConfig;
 import org.xiyu.yee.onekeyminer_chainable_visual.Config;
-import org.xiyu.yee.onekeyminer_chainable_visual.client.KeyBindings;
 
-import java.util.Objects;
+import java.util.*;
 
-@OnlyIn(Dist.CLIENT)
-@EventBusSubscriber(modid = "onekeyminer_chainable_visual")
+import static net.minecraft.client.renderer.rendertype.LayeringTransform.NO_LAYERING;
+import static net.minecraft.client.renderer.rendertype.OutputTarget.ITEM_ENTITY_TARGET;
+
+@EventBusSubscriber(modid = "onekeyminer_chainable_visual", value = Dist.CLIENT)
 public class ClientRenderHandler {
-
-    // 默认颜色（备用，移除种植相关）
-    private static final float[] COLOR_MINING = new float[]{0f, 1f, 0f, 0.45f}; // 绿色
-    private static final float[] COLOR_INTERACT = new float[]{0f, 0.5f, 1f, 0.45f}; // 蓝色
-    
-    // 羊高亮缓存
-    private static final Set<UUID> LAST_GLOWING_SHEEP = new HashSet<>();
-
-    // 渲染类型（懒初始化）
-    private static RenderType LINES_NORMAL = null;
-    private static RenderType LINES_TRANSPARENT = null;
-    private static RenderPipeline TRANSPARENT_LINES_PIPELINE = null;
+    public static long REQUEST_THROTTLE_MS = 250L;
+    private static RenderType LINES_TRANSPARENT;
+    private static final RenderPipeline TRANSPARENT_LINES_PIPELINE;
     private static boolean PIPELINE_INIT_ATTEMPTED = false;
+    // 十字准星追踪（原逻辑保留，但禁用网络请求防止与主模组冲突）
+    private static BlockPos lastTargetPos = null;
+    private static long lastRequestTime = 0L;
+    private static HitResult.Type lastTargetType;
 
-    private static void ensureRenderTypes() {
-        // 如果调用者或配置禁用了自定义 RenderType，则只使用默认 lines()
-        try {
-            boolean useCustom = false;
-            try {
-                useCustom = Config.useCustomRenderTypes();
-            } catch (Throwable ignored) {
-                // 配置读取失败时默认禁用自定义类型（保持兼容）
-                useCustom = false;
-            }
+    static {
+        TRANSPARENT_LINES_PIPELINE = RenderPipelines.register(RenderPipeline.builder(RenderPipelines.MATRICES_FOG_SNIPPET)
+                .withVertexShader("core/rendertype_lines")
+                .withFragmentShader("core/rendertype_lines")
+                .withBlend(BlendFunction.TRANSLUCENT)
+                .withCull(false)
+                .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.DEBUG_LINES)
+                .withLocation("pipeline/transparent_lines")
+                .build());
 
-            if (!useCustom) {
-                // 直接使用 vanilla lines，避免可能的兼容性问题
-                LINES_NORMAL = RenderType.lines();
-                LINES_TRANSPARENT = RenderType.lines();
+        LINES_TRANSPARENT = RenderType.create(
+                "lines_transparent",
+                RenderSetup.builder(TRANSPARENT_LINES_PIPELINE)
+                        .setOutline(RenderSetup.OutlineProperty.NONE)
+                        .setLayeringTransform(NO_LAYERING)
+                        .setOutputTarget(ITEM_ENTITY_TARGET)
+                        .createRenderSetup()
+        );
+    }
+
+    @SubscribeEvent
+    public static void onRenderLevelStage(RenderLevelStageEvent.AfterTranslucentBlocks event) {
+        Minecraft mc = Minecraft.getInstance();
+        // 十字准星追踪（原逻辑保留）
+        tryRequestRecomputeIfNeeded(mc);
+        if (lastTargetPos != null) {
+            PoseStack poseStack = event.getPoseStack();
+
+            if (mc.player == null) {
                 return;
             }
 
-            if (LINES_NORMAL != null && LINES_TRANSPARENT != null) return;
+            Vec3 camPos = mc.gameRenderer.getMainCamera().position();
 
-            // 尝试创建 Liteminer 风格的透明线条 RenderPipeline
-            LINES_NORMAL = RenderType.lines();
-            
-            if (!PIPELINE_INIT_ATTEMPTED) {
-                PIPELINE_INIT_ATTEMPTED = true;
-                try {
-                    // 使用反射调用私有的 RenderPipelines.register 方法
-                    Method registerMethod = RenderPipelines.class.getDeclaredMethod("register", RenderPipeline.class);
-                    registerMethod.setAccessible(true);
-                    TRANSPARENT_LINES_PIPELINE = (RenderPipeline) registerMethod.invoke(null, RenderPipeline.builder(RenderPipelines.MATRICES_COLOR_FOG_SNIPPET)
-                            .withVertexShader("core/rendertype_lines")
-                            .withFragmentShader("core/rendertype_lines")
-                            .withUniform("LineWidth", UniformType.FLOAT)
-                            .withUniform("ScreenSize", UniformType.VEC2)
-                            .withBlend(BlendFunction.TRANSLUCENT)
-                            .withCull(false)
-                            .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
-                            .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.DEBUG_LINES)
-                            .withLocation("pipeline/transparent_lines")
-                            .build());
+            // 平移矩阵（抵消相机位置，确保方块在世界中正确渲染）
+            poseStack.pushPose();
+            poseStack.translate(-camPos.x, -camPos.y, -camPos.z);
 
-                    LINES_TRANSPARENT = RenderType.create(
-                            "lines_transparent",
-                            1536, TRANSPARENT_LINES_PIPELINE,
-                            RenderType.CompositeState.builder()
-                                    .setLineState(new LineStateShard(OptionalDouble.empty()))
-                                    .setLayeringState(NO_LAYERING)
-                                    .setOutputState(ITEM_ENTITY_TARGET)
-                                    .createCompositeState(false)
-                    );
-                } catch (Throwable pipelineError) {
-                    // Pipeline 注册失败，回退到普通 lines()
-                    try {
-                        Onekeyminer.LOGGER.warn("Failed to register TRANSPARENT_LINES_PIPELINE, falling back to RenderType.lines(): {}", pipelineError.toString());
-                    } catch (Throwable ignored) {}
-                    TRANSPARENT_LINES_PIPELINE = null;
-                    LINES_TRANSPARENT = RenderType.lines();
+            String playerUuid = mc.player.getUUID().toString();
+            MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
+            boolean configShowThroughWalls = Config.isShowThroughWalls();
+            // 渲染各类型方块（移除种植渲染）
+            if (lastTargetType == HitResult.Type.BLOCK) {
+                // 直接获取实时位置 - 无需任何缓存机制
+                List<BlockPos> mining = ChainPositionStore.getMiningPositions(playerUuid);
+                List<BlockPos> interact = ChainPositionStore.getInteractionPositions(playerUuid);
+                // 读取配置和按键状态
+                boolean configShowMining = Config.isShowMining();
+                boolean configShowInteract = Config.isShowInteraction();
+                boolean isInteractionKeyPressed = KeyBindings.isShowInteractionKeyPressed();
+                boolean configOutlineMode = Config.isOutlineMode();
+                // 根据按键状态决定显示模式：
+                // 按住Shift时显示交互高亮，否则显示挖掘高亮
+                boolean showMining = configShowMining && !isInteractionKeyPressed;
+                boolean showInteract = configShowInteract && isInteractionKeyPressed;
+                float[] miningColor = Config.getMiningColor();
+                float[] interactColor = Config.getInteractionColor();
+                if (showMining) {
+                    renderBoxes(poseStack, bufferSource, mining, miningColor, configOutlineMode, configShowThroughWalls);
                 }
-            } else {
-                // Pipeline 初始化已尝试过
-                LINES_TRANSPARENT = (TRANSPARENT_LINES_PIPELINE != null) ? 
-                    RenderType.create(
-                            "lines_transparent",
-                            1536, TRANSPARENT_LINES_PIPELINE,
-                            RenderType.CompositeState.builder()
-                                    .setLineState(new LineStateShard(OptionalDouble.empty()))
-                                    .setLayeringState(NO_LAYERING)
-                                    .setOutputState(ITEM_ENTITY_TARGET)
-                                    .createCompositeState(false)
-                    ) : RenderType.lines();
+                if (showInteract) {
+                    renderBoxes(poseStack, bufferSource, interact, interactColor, configOutlineMode, configShowThroughWalls);
+                }
+            } else if (lastTargetType == HitResult.Type.ENTITY) {
+                // 渲染羊高亮（替代mixin中的setGlowingTag）
+                renderSheepHighlight(poseStack, bufferSource, mc, playerUuid, configShowThroughWalls);
             }
-        } catch (Throwable t) {
-            // 在任何异常情况下记录一次警告，然后回退到最保守的实现
+
+            poseStack.popPose();
+            // 确保所有缓冲区刷新（如果某些类型在 renderBoxes 内没有 endBatch，会在这里强制结束）
             try {
-                Onekeyminer.LOGGER.warn("ensureRenderTypes failed, falling back to RenderType.lines(): {}", t.toString());
-            } catch (Throwable ignored) {}
-            LINES_NORMAL = RenderType.lines();
-            LINES_TRANSPARENT = RenderType.lines();
+                bufferSource.endBatch();
+            } catch (Throwable ignored) {
+            }
         }
     }
-
-
-
-    @SubscribeEvent
-    public static void onRenderLevelStage(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) return;
-
-        PoseStack poseStack = event.getPoseStack();
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.gameRenderer == null || mc.player == null) return;
-
-        MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
-        Vec3 camPos = mc.gameRenderer.getMainCamera().getPosition();
-        String playerUuid = mc.player.getUUID().toString();
-
-        // 直接获取实时位置 - 无需任何缓存机制
-        List<BlockPos> mining = ChainPositionStore.getMiningPositions(playerUuid);
-        List<BlockPos> interact = ChainPositionStore.getInteractionPositions(playerUuid);
-
-        // 读取配置和按键状态
-        boolean configShowMining = Config.isShowMining();
-        boolean configShowInteract = Config.isShowInteraction();
-        boolean isInteractionKeyPressed = KeyBindings.isShowInteractionKeyPressed();
-        boolean configShowThroughWalls = Config.isShowThroughWalls();
-        boolean configOutlineMode = Config.isOutlineMode();
-        
-        // 根据按键状态决定显示模式：
-        // 按住Shift时显示交互高亮，否则显示挖掘高亮
-        boolean showMining = configShowMining && !isInteractionKeyPressed;
-        boolean showInteract = configShowInteract && isInteractionKeyPressed;
-
-        float[] miningColor = Config.getMiningColor();
-        float[] interactColor = Config.getInteractionColor();
-
-        // 平移矩阵（抵消相机位置，确保方块在世界中正确渲染）
-        poseStack.pushPose();
-        poseStack.translate(-camPos.x, -camPos.y, -camPos.z);
-
-        // 十字准星追踪（原逻辑保留）
-        tryRequestRecomputeIfNeeded(mc);
-
-        // 渲染各类型方块（移除种植渲染）
-        try {
-            ensureRenderTypes();
-            if (showMining) renderBoxes(poseStack, bufferSource, mining, miningColor, configOutlineMode, configShowThroughWalls);
-            if (showInteract) renderBoxes(poseStack, bufferSource, interact, interactColor, configOutlineMode, configShowThroughWalls);
-            
-            // 渲染羊高亮（替代mixin中的setGlowingTag）
-            renderSheepHighlight(poseStack, bufferSource, mc, playerUuid, camPos, configShowThroughWalls);
-        } catch (Exception e) {
-            // 渲染失败，记录错误但不崩溃游戏
-            try {
-                Onekeyminer.LOGGER.warn("Failed to render visual highlights: {}", e.toString());
-            } catch (Throwable ignored) {}
-        }
-
-        poseStack.popPose();
-        // 确保所有缓冲区刷新（如果某些类型在 renderBoxes 内没有 endBatch，会在这里强制结束）
-        try {
-            bufferSource.endBatch();
-        } catch (Throwable ignored) {}
-    }
-
 
     private static void renderBoxes(PoseStack poseStack,
                                     MultiBufferSource.BufferSource bufferSource,
-                                    java.util.List<BlockPos> positions,
+                                    List<BlockPos> positions,
                                     float[] color,
                                     boolean outlineMode,
                                     boolean showThroughWalls) {
-        if (positions == null || positions.isEmpty()) return;
-
-        // 合并所有方块的碰撞箱（减少渲染次数）
-        VoxelShape mergedShape = Shapes.empty();
-        for (BlockPos pos : positions) {
-            AABB blockAabb = new AABB(pos).inflate(0.002d); // 轻微膨胀避免与原方块重叠
-            mergedShape = Shapes.joinUnoptimized(mergedShape, Shapes.create(blockAabb), BooleanOp.OR);
+        if (positions == null || positions.isEmpty()) {
+            return;
         }
-        if (mergedShape.isEmpty()) return;
+
+        VoxelShape mergedShape = Shapes.empty();
+        for (BlockPos blockPos : positions) {
+            VoxelShape voxelShape = Shapes.create(new AABB(blockPos).inflate(0.002));
+            mergedShape = Shapes.or(mergedShape, voxelShape);
+        }
+        if (mergedShape.isEmpty()) {
+            return;
+        }
 
         PoseStack.Pose pose = poseStack.last();
-        Matrix4f modelMatrix = pose.pose();
 
-        // 1. 渲染线框（使用确保过的 render types）
-        RenderType normalType = LINES_NORMAL == null ? RenderType.lines() : LINES_NORMAL;
-        RenderType transparentType = LINES_TRANSPARENT == null ? RenderType.lines() : LINES_TRANSPARENT;
+        RenderType selectedType = showThroughWalls ? LINES_TRANSPARENT : RenderTypes.LINES;
 
-        // 根据配置选择渲染类型
-        RenderType selectedType = showThroughWalls ? transparentType : normalType;
-
-        // 使用选择的渲染类型
-        try {
-            VertexConsumer lineConsumer = bufferSource.getBuffer(selectedType);
-            mergedShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
-                try {
-                    // 根据穿墙配置决定是否计算法向量
-                    if (showThroughWalls) {
-                        // 计算边的法向量（Liteminer 风格）
-                        final double dx = x2 - x1;
-                        final double dy = y2 - y1;
-                        final double dz = z2 - z1;
-                        final double mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                        if (mag > 0.0001) { // 避免除零错误
-                            final double invMag = 1.0 / mag;
-                            final float nx = (float) (dx * invMag);
-                            final float ny = (float) (dy * invMag);
-                            final float nz = (float) (dz * invMag);
-                            
-                            addLineVertexWithNormal(lineConsumer, modelMatrix, pose, x1, y1, z1, color, nx, ny, nz);
-                            addLineVertexWithNormal(lineConsumer, modelMatrix, pose, x2, y2, z2, color, nx, ny, nz);
-                        }
-                    } else {
-                        // 普通线条渲染
-                        addLineVertex(lineConsumer, modelMatrix, pose, x1, y1, z1, color);
-                        addLineVertex(lineConsumer, modelMatrix, pose, x2, y2, z2, color);
-                    }
-                } catch (Exception e) {
-                    // 忽略单个边的渲染错误，继续处理其他边
+        VertexConsumer lineConsumer = bufferSource.getBuffer(selectedType);
+        mergedShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
+            if (showThroughWalls) {
+                final double dx = x2 - x1;
+                final double dy = y2 - y1;
+                final double dz = z2 - z1;
+                final double magSq = dx * dx + dy * dy + dz * dz;
+                if (magSq > 1e-8) {
+                    final double invMag = 1.0 / Math.sqrt(magSq);
+                    final float nx = (float) (dx * invMag);
+                    final float ny = (float) (dy * invMag);
+                    final float nz = (float) (dz * invMag);
+                    addLineVertexWithNormal(lineConsumer, pose, x1, y1, z1, color, nx, ny, nz);
+                    addLineVertexWithNormal(lineConsumer, pose, x2, y2, z2, color, nx, ny, nz);
                 }
-            });
-            // 结束 selectedType 批次
-            bufferSource.endBatch(selectedType);
-        } catch (Exception e) {
-            // 线条渲染失败，记录错误但继续
-            try {
-                Onekeyminer.LOGGER.warn("Failed to render lines: {}", e.toString());
-            } catch (Throwable ignored) {}
-        }
-
-        // 可选：渲染对比线条（仅在非透明模式下添加透明效果）
+            } else {
+                addLineVertex(lineConsumer, pose, x1, y1, z1, color);
+                addLineVertex(lineConsumer, pose, x2, y2, z2, color);
+            }
+        });
+        bufferSource.endBatch(selectedType);
         if (!showThroughWalls && outlineMode) {
-            try {
-                VertexConsumer contrastConsumer = bufferSource.getBuffer(transparentType);
-                float[] contrastColor = new float[]{color[0], color[1], color[2], color[3] * 0.3f}; // 更透明的对比色
-                mergedShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
-                    try {
-                        addLineVertex(contrastConsumer, modelMatrix, pose, x1, y1, z1, contrastColor);
-                        addLineVertex(contrastConsumer, modelMatrix, pose, x2, y2, z2, contrastColor);
-                    } catch (Exception e) {
-                        // 忽略单个边的渲染错误
-                    }
-                });
-                bufferSource.endBatch(transparentType);
-            } catch (Exception e) {
-                try {
-                    Onekeyminer.LOGGER.warn("Failed to render contrast lines: {}", e.toString());
-                } catch (Throwable ignored) {}
-            }
+            VertexConsumer contrastConsumer = bufferSource.getBuffer(LINES_TRANSPARENT);
+            float[] contrastColor = new float[]{color[0], color[1], color[2], color[3] * 0.3f}; // 更透明的对比色
+            mergedShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
+                addLineVertex(contrastConsumer, pose, x1, y1, z1, contrastColor);
+                addLineVertex(contrastConsumer, pose, x2, y2, z2, contrastColor);
+            });
+            bufferSource.endBatch(LINES_TRANSPARENT);
         }
-
-        // 可选：渲染外层轮廓（仅在轮廓模式启用时）
         if (outlineMode) {
-            try {
-                VertexConsumer outlineConsumer = bufferSource.getBuffer(normalType);
-                float outlineAlpha = color[3] * 0.6f;
-                float[] outlineColor = new float[]{color[0], color[1], color[2], outlineAlpha};
-
-                // 外层轮廓偏移（正负各偏移0.01）
-                for (double offset : new double[]{-0.01, 0.01}) {
-                    try {
-                        VoxelShape outlineShape = Shapes.empty();
-                        for (AABB aabb : mergedShape.toAabbs()) {
-                            AABB outlineAabb = aabb.inflate(offset);
-                            outlineShape = Shapes.joinUnoptimized(outlineShape, Shapes.create(outlineAabb), BooleanOp.OR);
-                        }
-                        outlineShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
-                            try {
-                                addLineVertex(outlineConsumer, modelMatrix, pose, x1, y1, z1, outlineColor);
-                                addLineVertex(outlineConsumer, modelMatrix, pose, x2, y2, z2, outlineColor);
-                            } catch (Exception e) {
-                                // 忽略单个边的渲染错误
-                            }
-                        });
-                        bufferSource.endBatch(normalType);
-                    } catch (Exception e) {
-                        // 忽略单个轮廓层的错误，继续处理其他层
-                    }
+            VertexConsumer outlineConsumer = bufferSource.getBuffer(RenderTypes.LINES);
+            float outlineAlpha = color[3] * 0.6f;
+            float[] outlineColor = new float[]{color[0], color[1], color[2], outlineAlpha};
+            for (double offset : new double[]{-0.01, 0.01}) {
+                VoxelShape outlineShape = Shapes.empty();
+                for (AABB aabb : mergedShape.toAabbs()) {
+                    AABB outlineAabb = aabb.inflate(offset);
+                    outlineShape = Shapes.joinUnoptimized(outlineShape, Shapes.create(outlineAabb), BooleanOp.OR);
                 }
-            } catch (Exception e) {
-                // 外层轮廓渲染失败，记录错误但继续
-                try {
-                    Onekeyminer.LOGGER.warn("Failed to render outline: {}", e.toString());
-                } catch (Throwable ignored) {}
+                outlineShape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
+                    addLineVertex(outlineConsumer, pose, x1, y1, z1, outlineColor);
+                    addLineVertex(outlineConsumer, pose, x2, y2, z2, outlineColor);
+                });
+                bufferSource.endBatch(RenderTypes.LINES);
             }
         }
-
-        // 我们现在仅使用线框/轮廓来代表方块位置（面填充被移除以保证兼容性和稳定性）
     }
 
-
-    // 辅助：添加线框顶点（使用更通用的 VertexConsumer API）
-    private static void addLineVertex(VertexConsumer vc, Matrix4f matrix, PoseStack.Pose pose,
+    private static void addLineVertex(VertexConsumer vc, PoseStack.Pose pose,
                                       double x, double y, double z, float[] color) {
-        try {
-            // 使用正确的顶点数据添加方式，添加安全检查
-            if (vc != null && pose != null && color != null && color.length >= 4) {
-                vc.addVertex(pose, (float) x, (float) y, (float) z)
-                        .setColor(color[0], color[1], color[2], color[3])
-                        .setNormal(pose, 0f, 1f, 0f);
-            }
-        } catch (Exception e) {
-            // 静默处理顶点添加错误，避免崩溃
+        vc.addVertex(pose, (float) x, (float) y, (float) z)
+                .setColor(color[0], color[1], color[2], color[3])
+                .setNormal(pose, 0f, 1f, 0f);
+    }
+
+    private static void addLineVertexWithNormal(VertexConsumer vc, PoseStack.Pose pose,
+                                                double x, double y, double z, float[] color,
+                                                float nx, float ny, float nz) {
+        if (vc != null && pose != null && color != null && color.length >= 4) {
+            vc.addVertex(pose, (float) x, (float) y, (float) z)
+                    .setColor(color[0], color[1], color[2], color[3])
+                    .setNormal(pose, nx, ny, nz);
         }
     }
-
-    // 辅助：添加线框顶点（带法向量，Liteminer 风格）
-    private static void addLineVertexWithNormal(VertexConsumer vc, Matrix4f matrix, PoseStack.Pose pose,
-                                               double x, double y, double z, float[] color,
-                                               float nx, float ny, float nz) {
-        try {
-            // 使用正确的顶点数据添加方式，添加安全检查
-            if (vc != null && pose != null && color != null && color.length >= 4) {
-                vc.addVertex(pose, (float) x, (float) y, (float) z)
-                        .setColor(color[0], color[1], color[2], color[3])
-                        .setNormal(pose, nx, ny, nz);
-            }
-        } catch (Exception e) {
-            // 静默处理顶点添加错误，避免崩溃
-        }
-    }
-
-
-    // 辅助：添加四边形顶点（如需要时可被启用）
-    private static void addQuad(VertexConsumer vc, Matrix4f matrix, PoseStack.Pose pose,
-                                float x1, float y1, float z1, float x2, float y2, float z2,
-                                float nx, float ny, float nz, float[] color, float alpha) {
-        vc.addVertex(matrix, x1, y1, z1)
-                .setColor(color[0], color[1], color[2], alpha)
-                .setNormal(pose, nx, ny, nz);
-
-        vc.addVertex(matrix, x2, y1, z1)
-                .setColor(color[0], color[1], color[2], alpha)
-                .setNormal(pose, nx, ny, nz);
-
-        vc.addVertex(matrix, x2, y2, z2)
-                .setColor(color[0], color[1], color[2], alpha)
-                .setNormal(pose, nx, ny, nz);
-
-        vc.addVertex(matrix, x1, y2, z2)
-                .setColor(color[0], color[1], color[2], alpha)
-                .setNormal(pose, nx, ny, nz);
-    }
-
-
-    // 辅助：将配置的double颜色转为float数组（原逻辑保留）
-    private static float[] toFloatColor(double[] src, float[] fallback) {
-        if (src == null || src.length < 4) return fallback;
-        float[] out = new float[4];
-        try {
-            out[0] = (float) src[0];
-            out[1] = (float) src[1];
-            out[2] = (float) src[2];
-            out[3] = (float) src[3];
-        } catch (Exception e) {
-            return fallback;
-        }
-        return out;
-    }
-
-
-    // 十字准星追踪（原逻辑保留，但禁用网络请求防止与主模组冲突）
-    private static BlockPos lastTargetPos = null;
-    private static final long REQUEST_THROTTLE_MS = 250L;
-    private static long lastRequestTime = 0L;
 
     private static void tryRequestRecomputeIfNeeded(Minecraft mc) {
-        if (mc == null || mc.player == null) return;
+        if (mc == null || mc.player == null) {
+            return;
+        }
         String uuid = mc.player.getUUID().toString();
 
         // 仅当连锁模式激活时请求重新计算
@@ -421,10 +225,23 @@ public class ClientRenderHandler {
         }
 
         // 获取当前准星指向的方块
-        net.minecraft.world.phys.HitResult hitResult = mc.hitResult;
-        BlockPos currentTarget = null;
-        if (hitResult != null && hitResult.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
-            currentTarget = ((net.minecraft.world.phys.BlockHitResult) hitResult).getBlockPos();
+        HitResult hitResult = mc.hitResult;
+        BlockPos currentTarget;
+        if (hitResult != null) {
+            if (hitResult.getType() == HitResult.Type.BLOCK) {
+                currentTarget = ((BlockHitResult) hitResult).getBlockPos();
+                lastTargetType = HitResult.Type.BLOCK;
+            } else if (hitResult.getType() == HitResult.Type.ENTITY) {
+                currentTarget = ((EntityHitResult) hitResult).getEntity().blockPosition();
+                lastTargetType = HitResult.Type.ENTITY;
+            } else {
+                lastTargetType = HitResult.Type.MISS;
+                lastTargetPos = null;
+                return;
+            }
+        } else {
+            lastTargetPos = null;
+            return;
         }
 
         // 目标变化且节流时间到，发送请求
@@ -432,17 +249,6 @@ public class ClientRenderHandler {
         if (!Objects.equals(currentTarget, lastTargetPos) && now - lastRequestTime >= REQUEST_THROTTLE_MS) {
             lastRequestTime = now;
             lastTargetPos = currentTarget;
-            // 禁用网络请求 - 避免与主模组的网络处理冲突
-            // 主模组会自动处理连锁计算，无需附属模组干预
-            /*
-            try {
-                // 复用现有数据包请求服务器重新计算
-                org.xiyu.yee.onekeyminer.network.ChainModePacket packet = new org.xiyu.yee.onekeyminer.network.ChainModePacket(true);
-                org.xiyu.yee.onekeyminer.network.NetworkHandler.sendToServer(packet);
-            } catch (Exception e) {
-                // 静默处理（尽力而为，不阻断渲染）
-            }
-            */
         }
     }
 
@@ -450,91 +256,53 @@ public class ClientRenderHandler {
      * 渲染羊高亮（替代 mixin 中的 setGlowingTag）
      */
     private static void renderSheepHighlight(PoseStack poseStack, MultiBufferSource.BufferSource bufferSource,
-                                           Minecraft mc, String playerUuid, Vec3 camPos, boolean showThroughWalls) {
-        try {
-            // 检查配置是否启用剪羊毛高亮
-            if (!Config.isShearingEnabled()) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
+                                             Minecraft mc, String playerUuid, boolean showThroughWalls) {
+        // 检查连锁模式是否开启
+        if (!ChainPositionStore.isChainModeActive(playerUuid)) {
+            return;
+        }
 
-            // 检查玩家是否手持剪刀
-            ItemStack mainHand = mc.player.getMainHandItem();
-            ItemStack offHand = mc.player.getOffhandItem();
-            if (!mainHand.is(Items.SHEARS) && !offHand.is(Items.SHEARS)) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
+        // 检查配置是否启用剪羊毛高亮
+        if (!Config.isShearingEnabled()) {
+            return;
+        }
 
-            // 检查连锁模式是否开启
-            boolean chainModeEnabled = false;
-            try {
-                chainModeEnabled = ChainPositionStore.isChainModeActive(playerUuid);
-            } catch (Throwable t) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
-            if (!chainModeEnabled) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
+        // 检查玩家是否手持剪刀
+        ItemStack mainHand = mc.player.getMainHandItem();
+        ItemStack offHand = mc.player.getOffhandItem();
+        if (!mainHand.is(Items.SHEARS) && !offHand.is(Items.SHEARS)) {
+            return;
+        }
 
-            // 检查玩家是否正在瞄准羊
-            HitResult hitResult = mc.hitResult;
-            if (!(hitResult instanceof EntityHitResult ehr) || !(ehr.getEntity() instanceof Sheep)) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
+        // 检查玩家是否正在瞄准羊
+        HitResult hitResult = mc.hitResult;
+        if (hitResult == null || hitResult.getType() != HitResult.Type.ENTITY) {
+            return;
+        }
+        if (((EntityHitResult) hitResult).getEntity() instanceof Sheep sheep) {
+            double searchRadius = (double) CommonConfig.INSTANCE.maxChainDepth.get() / 2;
+            if (CommonConfig.INSTANCE.enableDiagonalChaining.get()) {
+                searchRadius *= 1.5F;
             }
-
-            // 获取 API 返回的羊 UUID 列表
-            List<UUID> shearingUuids;
-            try {
-                shearingUuids = ChainPositionStore.getShearingEntityUuids(playerUuid);
-            } catch (Throwable t) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
-            if (shearingUuids == null || shearingUuids.isEmpty()) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
-
-            // 获取范围内的所有羊
+            AABB searchBox = new AABB(sheep.getX() - searchRadius,
+                    sheep.getY() - searchRadius,
+                    sheep.getZ() - searchRadius,
+                    sheep.getX() + searchRadius
+                    , sheep.getY() + searchRadius,
+                    sheep.getZ() + searchRadius
+            );
             double range = Config.getShearingRange();
-            List<Sheep> allSheep = mc.level.getEntitiesOfClass(Sheep.class, mc.player.getBoundingBox().inflate(range));
-            if (allSheep.isEmpty()) {
-                LAST_GLOWING_SHEEP.clear();
-                return;
-            }
+            List<Sheep> list = mc.level.getEntitiesOfClass(Sheep.class, mc.player.getBoundingBox().inflate(range));
+            Set<AABB> sheepBoxes = mc.level.getEntitiesOfClass(Sheep.class, searchBox).stream()
+                    .collect(HashSet::new, (uuids, sheepX) -> {
+                        if (list.contains(sheepX) && sheepX.isAlive() && sheepX.readyForShearing()) {
+                            uuids.add(sheepX.getBoundingBox().inflate(0.1));
+                            list.remove(sheepX);
+                        }
+                    }, Set::addAll);
 
-            // 收集需要高亮的羊
-            Set<UUID> currentGlowingSheep = new HashSet<>();
-            List<AABB> sheepBoxes = new java.util.ArrayList<>();
-            
-            for (Sheep sheep : allSheep) {
-                if (shearingUuids.contains(sheep.getUUID()) && sheep.isAlive() && sheep.readyForShearing()) {
-                    currentGlowingSheep.add(sheep.getUUID());
-                    // 获取羊的边界框，稍微扩大以避免与羊模型重叠
-                    AABB sheepBox = sheep.getBoundingBox().inflate(0.1);
-                    sheepBoxes.add(sheepBox);
-                }
-            }
-
-            // 更新缓存
-            LAST_GLOWING_SHEEP.clear();
-            LAST_GLOWING_SHEEP.addAll(currentGlowingSheep);
-
-            // 如果没有需要高亮的羊，直接返回
-            if (sheepBoxes.isEmpty()) return;
-
-            // 渲染羊的轮廓
             float[] shearingColor = Config.getShearingColor();
             renderSheepOutlines(poseStack, bufferSource, sheepBoxes, shearingColor, showThroughWalls);
-
-        } catch (Exception e) {
-            try {
-                Onekeyminer.LOGGER.warn("Failed to render sheep highlight: {}", e.toString());
-            } catch (Throwable ignored) {}
         }
     }
 
@@ -542,35 +310,22 @@ public class ClientRenderHandler {
      * 渲染羊轮廓
      */
     private static void renderSheepOutlines(PoseStack poseStack, MultiBufferSource.BufferSource bufferSource,
-                                          List<AABB> sheepBoxes, float[] color, boolean showThroughWalls) {
-        try {
-            // 确保渲染类型已初始化
-            ensureRenderTypes();
-            
-            PoseStack.Pose pose = poseStack.last();
-            Matrix4f modelMatrix = pose.pose();
+                                            Set<AABB> sheepBoxes, float[] color, boolean showThroughWalls) {
 
-            // 选择渲染类型
-            RenderType normalType = LINES_NORMAL == null ? RenderType.lines() : LINES_NORMAL;
-            RenderType transparentType = LINES_TRANSPARENT == null ? RenderType.lines() : LINES_TRANSPARENT;
-            RenderType selectedType = showThroughWalls ? transparentType : normalType;
+        PoseStack.Pose pose = poseStack.last();
 
-            VertexConsumer lineConsumer = bufferSource.getBuffer(selectedType);
+        RenderType selectedType = showThroughWalls ? LINES_TRANSPARENT : RenderTypes.LINES;
 
-            // 为每只羊渲染边界框轮廓
-            for (AABB box : sheepBoxes) {
-                // 渲染边界框的12条边
-                renderAABBOutline(lineConsumer, pose, box, color);
-            }
+        VertexConsumer lineConsumer = bufferSource.getBuffer(selectedType);
 
-            // 结束批次
-            bufferSource.endBatch(selectedType);
-
-        } catch (Exception e) {
-            try {
-                Onekeyminer.LOGGER.warn("Failed to render sheep outlines: {}", e.toString());
-            } catch (Throwable ignored) {}
+        // 为每只羊渲染边界框轮廓
+        for (AABB box : sheepBoxes) {
+            // 渲染边界框的12条边
+            renderAABBOutline(lineConsumer, pose, box, color);
         }
+
+        // 结束批次
+        bufferSource.endBatch(selectedType);
     }
 
     /**
@@ -607,18 +362,13 @@ public class ClientRenderHandler {
     /**
      * 添加一条线段
      */
-    private static void addLine(VertexConsumer consumer, PoseStack.Pose pose, 
-                               float x1, float y1, float z1, float x2, float y2, float z2, float[] color) {
-        try {
-            consumer.addVertex(pose, x1, y1, z1)
-                   .setColor(color[0], color[1], color[2], color[3])
-                   .setNormal(pose, 0f, 1f, 0f);
-                   
-            consumer.addVertex(pose, x2, y2, z2)
-                   .setColor(color[0], color[1], color[2], color[3])
-                   .setNormal(pose, 0f, 1f, 0f);
-        } catch (Exception e) {
-            // 静默处理单条线的渲染错误
-        }
+    private static void addLine(VertexConsumer consumer, PoseStack.Pose pose,
+                                float x1, float y1, float z1, float x2, float y2, float z2, float[] color) {
+        consumer.addVertex(pose, x1, y1, z1)
+                .setColor(color[0], color[1], color[2], color[3])
+                .setNormal(pose, 0f, 1f, 0f);
+        consumer.addVertex(pose, x2, y2, z2)
+                .setColor(color[0], color[1], color[2], color[3])
+                .setNormal(pose, 0f, 1f, 0f);
     }
 }

@@ -4,9 +4,9 @@ import net.minecraft.client.Minecraft;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import org.xiyu.yee.onekeyminer_chainable_visual.Onekeyminer_chainable_visual;
+import org.xiyu.yee.onekeyminer_chainable_visual.OnekeyminerChainableVisual;
 
-@EventBusSubscriber(modid = Onekeyminer_chainable_visual.MODID, value = net.neoforged.api.distmarker.Dist.CLIENT)
+@EventBusSubscriber(modid = OnekeyminerChainableVisual.MODID, value = net.neoforged.api.distmarker.Dist.CLIENT)
 public class ClientKeyHandler {
     
     @SubscribeEvent
